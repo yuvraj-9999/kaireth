@@ -1,0 +1,25 @@
+[project]
+name = "kaireth"
+version = "0.1.0"
+description = "A research project exploring parameter-efficient fine-tuning for philosophical reasoning and reflective dialogue."
+readme = "README.md"
+authors = [
+    { name = "Yuvraj Sabale" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "accelerate>=1.16.0",
+    "bitsandbytes>=0.51.0",
+    "numpy>=2.5.5",
+    "peft>=0.20.0",
+    "torch>=2.16.0",
+    "transformers>=5.27.1",
+    "trl==1.20.0",
+]
+
+[project.scripts]
+kaireth = "kaireth:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"

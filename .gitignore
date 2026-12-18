@@ -1,0 +1,46 @@
+
+# Python cache and generated files
+__pycache__/
+*.py[cod]
+build/
+dist/
+wheels/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE configuration
+.idea/
+
+# Logs
+*.log
+
+# Model weights and binary artifacts
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.ckpt
+pytorch_model*.bin
+model*.bin
+
+# Model caches and generated outputs
+.cache/
+outputs/
+checkpoints/
