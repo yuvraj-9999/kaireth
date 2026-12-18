@@ -52,7 +52,8 @@ The model is being explored using 4-bit NF4 quantization and LoRA adapters.
 - [x] Qwen3-1.7B loaded locally in 4-bit NF4.
 - [x] Local inference successfully tested.
 - [x] Model architecture inspected.
-- [ ] LoRA adapter integration.
+- [x] LoRA adapters attached and verified across  196 linear layers.
+- [x] Base-model freezing and trainable parameter counts verified.
 - [ ] Training feasibility validation.
 - [ ] Philosophical dataset engineering.
 - [ ] Baseline benchmarking.
