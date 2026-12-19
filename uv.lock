@@ -330,6 +330,7 @@ source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
     { name = "bitsandbytes" },
+    { name = "datasets" },
     { name = "numpy" },
     { name = "peft" },
     { name = "torch" },
@@ -341,6 +342,7 @@ dependencies = [
 requires-dist = [
     { name = "accelerate", specifier = ">=1.16.0" },
     { name = "bitsandbytes", specifier = ">=0.51.0" },
+    { name = "datasets", specifier = ">=5.2.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "peft", specifier = ">=0.20.0" },
     { name = "torch", specifier = ">=2.16.0" },
