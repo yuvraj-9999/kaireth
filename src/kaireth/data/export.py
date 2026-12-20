@@ -1,0 +1,300 @@
+
+import hashlib
+import json
+import os
+
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import TextIO
+from collections.abc import Callable, Sequence
+
+from kaireth.data.schemas import TrainingExample
+from kaireth.data.splitting import DatasetPartitions
+from kaireth.data.validation import validate_training_example
+
+@dataclass(frozen=True)
+class ExportSummary:
+    """Paths and record counts produced by dataset export."""
+
+    train_path: Path
+    validation_path: Path
+    manifest_path: Path
+    train_count: int
+    validation_count: int
+
+def _atomic_write(
+    path: Path,
+    writer: Callable[[TextIO], None],
+) -> None:
+    """
+    Write a file through a temporary file and replace the destination only after writing completes successfully.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    temporary_path = None
+
+    try:
+        with NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+
+            temporary_path = Path(handle.name)
+
+            writer(handle)
+
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        os.replace(temporary_path, path)
+
+    except Exception:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+        raise
+
+def _check_export_eligibility(
+    example: TrainingExample,
+    allow_pending_review: bool,
+) -> None:
+    """Check whether an example may be exported."""
+
+    report = validate_training_example(example)
+
+    if not report.is_valid:
+
+        details = [
+            f"{issue.code}: {issue.message}"
+            for issue in report.errors
+        ]
+
+        raise ValueError(
+            f"Example '{example.id}' has validation errors: "
+            f"{details}"
+        )
+
+    if report.training_eligible:
+        return
+
+    if (
+        allow_pending_review
+        and example.metadata.review_status =="pending"
+    ):
+        other_warnings = [
+            issue.code
+            for issue in report.warnings
+            if issue.code != "example_not_approved"
+        ]
+
+        if not other_warnings:
+            return
+
+    warning_details = [
+        f"{issue.code}: {issue.message}"
+        for issue in report.warnings
+    ]
+
+    raise ValueError(
+        f"Example '{example.id}' is not eligible for this export. "
+        f"Findings: {warning_details}"
+    )
+
+def export_jsonl(
+        examples: Sequence[TrainingExample],
+        output_path: str | Path,
+        *,
+        allow_pending_review: bool = False,
+    ) -> int:
+        """
+        Export examples as one JSON object per line.
+
+        By default, every record must be training-eligible.
+
+        allow_pending_review=True permits structurally valid, genuinely pending exaples to be exported for human review. 
+        It does not permit rejected, test-split, or invalid examples.
+        """
+
+        if not examples:
+            raise ValueError("Cannot export an empty dataset.")
+
+        seen_ids: set[str] = set()
+
+        for example in examples:
+
+            if example.id in seen_ids:
+                raise ValueError(
+                f"Duplicate example ID: {example.id}"
+            )
+
+            seen_ids.add(example.id)
+
+            _check_export_eligibility(
+                example,
+                allow_pending_review=allow_pending_review,
+            )
+
+        path = Path(output_path)
+
+        if path.suffix.lower() != ".jsonl":
+            raise ValueError("Output file must have a .jsonl extension.")
+
+        def write_records(handle: TextIO) -> None:
+            for example in examples:
+                payload = example.model_dump(mode="json")
+
+                handle.write(
+                    json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":")
+                    )
+                )
+
+                handle.write("\n")
+
+        _atomic_write(path, write_records)
+
+        return len(examples)
+
+def _sha256_file(path: Path) -> str:
+    """Calculate a files SHA-256 checksum."""
+
+    digest = hashlib.sha256()
+
+    with path.open("rb") as file:
+
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+def export_partitions(
+    partitions: DatasetPartitions,
+    output_dir: str | Path,
+    *,
+    seed: int,
+    validation_fraction: float,
+    source_dataset: str,
+) -> ExportSummary:
+
+    """
+    Export approved training and validation partitions.
+
+    Creates:
+        train.jsonl
+        validation.jsonl
+        manifest.json
+    """
+
+    if not partitions.train or not partitions.validation:
+        raise ValueError(
+            "Both training and validation partitions must be non-empty."
+        )
+
+    if not 0 < validation_fraction < 1:
+        raise ValueError(
+            "validation_fraction must be greater than 0 "
+            "and less than 1."
+        )
+
+    train_scenarios = {
+        example.metadata.scenario_id
+        for example in partitions.train
+    }
+
+    validation_scenarios = {
+        example.metadata.scenario_id
+        for example in partitions.validation
+    }
+
+    if train_scenarios & validation_scenarios:
+        raise ValueError(
+            "Scenario leakage detected during export."
+        )
+
+    if train_scenarios != set(partitions.train_scenario_ids):
+        raise ValueError(
+            "Training scenario IDs do not match the partition contents."
+        )
+
+    if validation_scenarios != set(partitions.validation_scenario_ids):
+        raise ValueError(
+            "Validation scenario IDs do not match the partition contents."
+        )
+
+    for example in (*partitions.train, *partitions.validation):
+        _check_export_eligibility(
+            example,
+            allow_pending_review=False,
+        )
+
+    output_directory = Path(output_dir)
+
+    train_path = output_directory / "train.jsonl"
+    validation_path = output_directory / "validation.jsonl"
+    manifest_path = output_directory / "manifest.json"
+
+    train_count = export_jsonl(
+        partitions.train,
+        train_path
+    )
+
+    validation_count = export_jsonl(
+        partitions.validation,
+        validation_path,
+    )
+
+    manifest = {
+        "format": "kaireth-conversational-jsonl-v1",
+        "source_dataset": source_dataset,
+        "split_strategy": "scenario-sha256",
+        "seed": seed,
+        "validation_fraction": validation_fraction,
+        "partitions": {
+            "train": {
+                "file": train_path.name,
+                "example_count": train_count,
+                "scenario_count": len(train_scenarios),
+                "sha256": _sha256_file(train_path),
+            },
+            "validation": {
+                "file": validation_path.name,
+                "example_count": validation_count,
+                "scenario_count": len(validation_scenarios),
+                "sha256": _sha256_file(validation_path),
+            },
+        },
+    }
+
+    def write_manifest(handle: TextIO) -> None:
+        json.dump(
+            manifest,
+            handle,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+
+        handle.write("\n")
+
+    _atomic_write(manifest_path, write_manifest)
+
+    return ExportSummary(
+        train_path=train_path,
+        validation_path=validation_path,
+        manifest_path=manifest_path,
+        train_count=train_count,
+        validation_count=validation_count,
+    )
+
+
+    
