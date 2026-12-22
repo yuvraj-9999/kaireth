@@ -3,15 +3,16 @@ import hashlib
 import json
 import os
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TextIO
-from collections.abc import Callable, Sequence
 
 from kaireth.data.schemas import TrainingExample
 from kaireth.data.splitting import DatasetPartitions
 from kaireth.data.validation import validate_training_example
+
 
 @dataclass(frozen=True)
 class ExportSummary:
@@ -23,17 +24,22 @@ class ExportSummary:
     train_count: int
     validation_count: int
 
-def _atomic_write(
-    path: Path,
+
+def atomic_write(
+    path: str | Path,
     writer: Callable[[TextIO], None],
 ) -> None:
     """
-    Write a file through a temporary file and replace the destination only after writing completes successfully.
-    """
+    Atomically write a text file using a temporary file in the
+    destination directory.
 
+    The destination is replaced only after writing and flushing
+    the temporary file successfully.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    temporary_path = None
+    temporary_path: Path | None = None
 
     try:
         with NamedTemporaryFile(
@@ -45,7 +51,6 @@ def _atomic_write(
             suffix=".tmp",
             delete=False,
         ) as handle:
-
             temporary_path = Path(handle.name)
 
             writer(handle)
@@ -54,12 +59,29 @@ def _atomic_write(
             os.fsync(handle.fileno())
 
         os.replace(temporary_path, path)
+        temporary_path = None
 
-    except Exception:
+    finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
 
-        raise
+
+def sha256_file(path: str | Path) -> str:
+    """Calculate the SHA-256 checksum of a file."""
+    path = Path(path)
+    digest = hashlib.sha256()
+
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
+# Retain the previous private helper names for compatibility.
+_atomic_write = atomic_write
+_sha256_file = sha256_file
+
 
 def _check_export_eligibility(
     example: TrainingExample,
@@ -70,15 +92,13 @@ def _check_export_eligibility(
     report = validate_training_example(example)
 
     if not report.is_valid:
-
         details = [
             f"{issue.code}: {issue.message}"
             for issue in report.errors
         ]
 
         raise ValueError(
-            f"Example '{example.id}' has validation errors: "
-            f"{details}"
+            f"Example '{example.id}' has validation errors: {details}"
         )
 
     if report.training_eligible:
@@ -86,7 +106,7 @@ def _check_export_eligibility(
 
     if (
         allow_pending_review
-        and example.metadata.review_status =="pending"
+        and example.metadata.review_status == "pending"
     ):
         other_warnings = [
             issue.code
@@ -107,75 +127,64 @@ def _check_export_eligibility(
         f"Findings: {warning_details}"
     )
 
+
 def export_jsonl(
-        examples: Sequence[TrainingExample],
-        output_path: str | Path,
-        *,
-        allow_pending_review: bool = False,
-    ) -> int:
-        """
-        Export examples as one JSON object per line.
+    examples: Sequence[TrainingExample],
+    output_path: str | Path,
+    *,
+    allow_pending_review: bool = False,
+) -> int:
+    """
+    Export examples as one JSON object per line.
 
-        By default, every record must be training-eligible.
+    By default, every record must be training-eligible.
 
-        allow_pending_review=True permits structurally valid, genuinely pending exaples to be exported for human review. 
-        It does not permit rejected, test-split, or invalid examples.
-        """
+    allow_pending_review=True permits structurally valid, genuinely
+    pending examples to be exported for human review. It does not
+    permit rejected, test-split, or invalid examples.
+    """
 
-        if not examples:
-            raise ValueError("Cannot export an empty dataset.")
+    if not examples:
+        raise ValueError("Cannot export an empty dataset.")
 
-        seen_ids: set[str] = set()
+    path = Path(output_path)
 
-        for example in examples:
+    if path.suffix.lower() != ".jsonl":
+        raise ValueError("Output file must have a .jsonl extension.")
 
-            if example.id in seen_ids:
-                raise ValueError(
+    seen_ids: set[str] = set()
+
+    for example in examples:
+        if example.id in seen_ids:
+            raise ValueError(
                 f"Duplicate example ID: {example.id}"
             )
 
-            seen_ids.add(example.id)
+        seen_ids.add(example.id)
 
-            _check_export_eligibility(
-                example,
-                allow_pending_review=allow_pending_review,
-            )
+        _check_export_eligibility(
+            example,
+            allow_pending_review=allow_pending_review,
+        )
 
-        path = Path(output_path)
+    def write_records(handle: TextIO) -> None:
+        for example in examples:
+            payload = example.model_dump(mode="json")
 
-        if path.suffix.lower() != ".jsonl":
-            raise ValueError("Output file must have a .jsonl extension.")
-
-        def write_records(handle: TextIO) -> None:
-            for example in examples:
-                payload = example.model_dump(mode="json")
-
-                handle.write(
-                    json.dumps(
-                        payload,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":")
-                    )
+            handle.write(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
                 )
+            )
+            handle.write("\n")
 
-                handle.write("\n")
+    atomic_write(path, write_records)
 
-        _atomic_write(path, write_records)
+    return len(examples)
 
-        return len(examples)
-
-def _sha256_file(path: Path) -> str:
-    """Calculate a files SHA-256 checksum."""
-
-    digest = hashlib.sha256()
-
-    with path.open("rb") as file:
-
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-
-    return digest.hexdigest()
 
 def export_partitions(
     partitions: DatasetPartitions,
@@ -185,7 +194,6 @@ def export_partitions(
     validation_fraction: float,
     source_dataset: str,
 ) -> ExportSummary:
-
     """
     Export approved training and validation partitions.
 
@@ -245,7 +253,7 @@ def export_partitions(
 
     train_count = export_jsonl(
         partitions.train,
-        train_path
+        train_path,
     )
 
     validation_count = export_jsonl(
@@ -264,13 +272,13 @@ def export_partitions(
                 "file": train_path.name,
                 "example_count": train_count,
                 "scenario_count": len(train_scenarios),
-                "sha256": _sha256_file(train_path),
+                "sha256": sha256_file(train_path),
             },
             "validation": {
                 "file": validation_path.name,
                 "example_count": validation_count,
                 "scenario_count": len(validation_scenarios),
-                "sha256": _sha256_file(validation_path),
+                "sha256": sha256_file(validation_path),
             },
         },
     }
@@ -283,10 +291,9 @@ def export_partitions(
             indent=2,
             sort_keys=True,
         )
-
         handle.write("\n")
 
-    _atomic_write(manifest_path, write_manifest)
+    atomic_write(manifest_path, write_manifest)
 
     return ExportSummary(
         train_path=train_path,
@@ -295,6 +302,3 @@ def export_partitions(
         train_count=train_count,
         validation_count=validation_count,
     )
-
-
-    
