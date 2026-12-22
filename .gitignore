@@ -44,3 +44,5 @@ model*.bin
 .cache/
 outputs/
 checkpoints/
+
+data/review/current_revision.json
