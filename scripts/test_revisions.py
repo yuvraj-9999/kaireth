@@ -14,6 +14,7 @@ from kaireth.data.revisions import (
     build_revision_id,
     load_revision_history,
     validate_revision_history,
+    append_revision_records
 )
 
 
@@ -162,6 +163,99 @@ class TestCandidateRevision(unittest.TestCase):
             loaded = load_revision_history(path)
 
             self.assertEqual(len(loaded), 2)
+
+    def test_batch_append_preserves_existing_history(self):
+        first = make_revision(
+        example_id="example-001",
+        revision_number=1,
+    )
+
+        second = make_revision(
+        example_id="example-002",
+        revision_number=1,
+    )
+
+        third = make_revision(
+        example_id="example-003",
+        revision_number=1,
+    )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate_revisions.jsonl"
+
+            append_revision_record(path, first)
+
+            append_revision_records(
+                path,
+                [second, third],
+            )
+
+            loaded = load_revision_history(path)
+
+            self.assertEqual(len(loaded), 3)
+
+            self.assertEqual(
+                {entry.example_id for entry in loaded},
+                {"example-001", "example-002", "example-003"},
+            )
+
+
+    def test_batch_rejects_duplicate_examples(self):
+        first = make_revision(
+        example_id="example-001",
+        revision_number=1,
+    )
+
+        second = make_revision(
+        example_id="example-001",
+        revision_number=2,
+    )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate_revisions.jsonl"
+
+            with self.assertRaises(ValueError):
+                append_revision_records(
+                path,
+                [first, second],
+            )
+
+            self.assertFalse(path.exists())
+
+
+    def test_batch_failure_preserves_existing_history(self):
+        existing = make_revision(
+            example_id="example-001",
+        revision_number=1,
+    )
+
+        valid_new = make_revision(
+        example_id="example-002",
+        revision_number=1,
+    )
+
+        invalid_new = make_revision(
+        example_id="example-003",
+        revision_number=2,
+    )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate_revisions.jsonl"
+
+            append_revision_record(path, existing)
+
+            original_content = path.read_text(encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                append_revision_records(
+                    path,
+                    [valid_new, invalid_new],
+                )
+
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                original_content,
+            )
 
 
 if __name__ == "__main__":

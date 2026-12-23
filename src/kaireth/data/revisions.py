@@ -202,35 +202,54 @@ def load_revision_history(
 
     return entries
 
-def append_revision_record(
+def append_revision_records(
     output_path: str | Path,
-    entry: CandidateRevision,
+    entries: list[CandidateRevision],
 ) -> None:
-    """Append one evaluated revision without overwriting history."""
+    """Validate and atomically append a batch of revisions."""
+
+    if not entries:
+        raise ValueError("Revision batch cannot be empty.")
 
     destination = Path(output_path)
 
-    if destination.exists():
-        existing_entries = load_revision_history(destination)
-    else:
-        existing_entries = []
+    existing_entries = (
+        load_revision_history(destination)
+        if destination.exists()
+        else []
+    )
 
-    example_versions = [
-        item.revision_number
-        for item in existing_entries
-        if item.example_id == entry.example_id
-    ]
+    # One revision per example in each batch.
+    # Further revisions can be submitted in a later batch.
+    batch_example_ids: set[str] = set()
 
-    expected_number = max(example_versions, default=0) + 1
+    for entry in entries:
+        if entry.example_id in batch_example_ids:
+            raise ValueError(
+                f"Duplicate example in revision batch: "
+                f"{entry.example_id}"
+            )
 
-    if entry.revision_number != expected_number:
-        raise ValueError(
-            f"Expected revision number {expected_number} for "
-            f"'{entry.example_id}', received {entry.revision_number}."
-        )
+        batch_example_ids.add(entry.example_id)
 
-    updated_entries = [*existing_entries, entry]
+        existing_versions = [
+            item.revision_number
+            for item in existing_entries
+            if item.example_id == entry.example_id
+        ]
 
+        expected_number = max(existing_versions, default=0) + 1
+
+        if entry.revision_number != expected_number:
+            raise ValueError(
+                f"Expected revision number {expected_number} for "
+                f"'{entry.example_id}', received "
+                f"{entry.revision_number}."
+            )
+
+    updated_entries = [*existing_entries, *entries]
+
+    # Validate the complete history before touching the file.
     validate_revision_history(updated_entries)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -249,7 +268,9 @@ def append_revision_record(
             temporary_path = Path(temporary_file.name)
 
             for revision in updated_entries:
-                temporary_file.write(revision.model_dump_json())
+                temporary_file.write(
+                    revision.model_dump_json()
+                )
                 temporary_file.write("\n")
 
             temporary_file.flush()
@@ -264,3 +285,11 @@ def append_revision_record(
         ):
             temporary_path.unlink()
 
+
+def append_revision_record(
+    output_path: str | Path,
+    entry: CandidateRevision,
+) -> None:
+    """Append one revision through the shared batch implementation."""
+
+    append_revision_records(output_path, [entry])
