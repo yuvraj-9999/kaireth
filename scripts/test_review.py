@@ -1,3 +1,4 @@
+
 import tempfile
 import unittest
 
@@ -13,6 +14,7 @@ from kaireth.data.review import (
     validate_unique_ids,
     write_review_ledger,
     confirm_review_entries,
+    recommendation_for_score,
 )
 
 
@@ -30,21 +32,21 @@ def make_entry(
         epistemic_humility=scores[4],
     )
 
-    total = criterion_scores.total
-
     defaults = {
         "example_id": example_id,
         "scores": criterion_scores,
-        "total_score": total,
-        "recommended_decision": (
-            "approve" if total >= 8
-            else "needs_revision" if total >= 5
-            else "reject"
-        ),
+        "total_score": criterion_scores.total,
+        "critical_issue": False,
         "rationale": "Test review rationale.",
     }
 
     defaults.update(overrides)
+
+    if "recommended_decision" not in defaults:
+        defaults["recommended_decision"] = recommendation_for_score(
+            defaults["total_score"],
+            critical_issue=defaults["critical_issue"],
+        )
 
     return ReviewDecision(**defaults)
 
@@ -53,11 +55,13 @@ class TestReviewDecision(unittest.TestCase):
 
     def test_valid_approval_recommendation(self):
         entry = make_entry(scores=(2, 2, 2, 2, 2))
+
         self.assertEqual(entry.total_score, 10)
         self.assertEqual(entry.recommended_decision, "approve")
 
     def test_valid_revision_recommendation(self):
         entry = make_entry(scores=(1, 1, 1, 1, 1))
+
         self.assertEqual(entry.total_score, 5)
         self.assertEqual(
             entry.recommended_decision,
@@ -66,8 +70,62 @@ class TestReviewDecision(unittest.TestCase):
 
     def test_valid_rejection_recommendation(self):
         entry = make_entry(scores=(0, 1, 0, 1, 0))
+
         self.assertEqual(entry.total_score, 2)
         self.assertEqual(entry.recommended_decision, "reject")
+
+    def test_critical_issue_prevents_approval(self):
+        entry = make_entry(
+            scores=(2, 2, 2, 2, 2),
+            critical_issue=True,
+        )
+
+        self.assertEqual(entry.total_score, 10)
+        self.assertEqual(
+            entry.recommended_decision,
+            "needs_revision",
+        )
+
+    def test_critical_issue_does_not_override_low_score_rejection(self):
+        entry = make_entry(
+            scores=(0, 1, 0, 1, 0),
+            critical_issue=True,
+        )
+
+        self.assertEqual(entry.total_score, 2)
+        self.assertEqual(
+            entry.recommended_decision,
+            "reject",
+        )
+
+    def test_rejects_approval_when_critical_issue_exists(self):
+        with self.assertRaises(ValidationError):
+            make_entry(
+                scores=(2, 2, 2, 2, 2),
+                critical_issue=True,
+                recommended_decision="approve",
+            )
+
+    def test_critical_issue_does_not_affect_recommendation_below_approval_threshold(self):
+        self.assertEqual(
+            recommendation_for_score(5, critical_issue=True),
+            "needs_revision",
+        )
+
+
+    def test_recommendation_score_boundaries(self):
+        self.assertEqual(recommendation_for_score(4), "reject")
+        self.assertEqual(recommendation_for_score(5), "needs_revision")
+        self.assertEqual(recommendation_for_score(7), "needs_revision")
+        self.assertEqual(recommendation_for_score(8), "approve")
+        self.assertEqual(recommendation_for_score(10), "approve")
+
+    def test_invalid_recommendation_scores_are_rejected(self):
+        for score in (True, -1, 11, 5.0, "5"):
+            with self.subTest(score=score):
+                with self.assertRaises(ValueError):
+                    recommendation_for_score(score)
+
 
     def test_rejects_incorrect_total(self):
         with self.assertRaises(ValidationError):
@@ -115,6 +173,21 @@ class TestReviewDecision(unittest.TestCase):
                 reviewed_at=datetime.now(timezone.utc),
             )
 
+    def test_legacy_entry_defaults_critical_issue_to_false(self):
+        entry = make_entry()
+
+        legacy_payload = entry.model_dump()
+        legacy_payload.pop("critical_issue")
+
+        restored = ReviewDecision.model_validate(legacy_payload)
+
+        self.assertFalse(restored.critical_issue)
+        self.assertEqual(
+            restored.recommended_decision,
+            "approve",
+        )
+
+
     def test_duplicate_ids_are_rejected(self):
         first = make_entry(example_id="same-id")
         second = make_entry(example_id="same-id")
@@ -129,6 +202,11 @@ class TestReviewDecision(unittest.TestCase):
                 example_id="example-002",
                 scores=(1, 1, 1, 1, 1),
             ),
+            make_entry(
+                example_id="example-003",
+                scores=(2, 2, 2, 2, 2),
+                critical_issue=True,
+            ),
         ]
 
         with tempfile.TemporaryDirectory() as directory:
@@ -137,13 +215,18 @@ class TestReviewDecision(unittest.TestCase):
             write_review_ledger(path, entries)
             loaded = load_review_ledger(path)
 
-            self.assertEqual(len(loaded), 2)
+            self.assertEqual(len(loaded), 3)
             self.assertEqual(
                 loaded[0].example_id,
                 "example-001",
             )
             self.assertEqual(
                 loaded[1].recommended_decision,
+                "needs_revision",
+            )
+            self.assertTrue(loaded[2].critical_issue)
+            self.assertEqual(
+                loaded[2].recommended_decision,
                 "needs_revision",
             )
 
@@ -176,7 +259,6 @@ class TestReviewDecision(unittest.TestCase):
             )
         )
 
-
     def test_batch_confirmation_rejects_reconfirmation(self):
         entries = [make_entry()]
 
@@ -190,7 +272,6 @@ class TestReviewDecision(unittest.TestCase):
                 confirmed,
                 reviewer="user",
             )
-
 
     def test_batch_confirmation_requires_reviewer(self):
         with self.assertRaises(ValueError):

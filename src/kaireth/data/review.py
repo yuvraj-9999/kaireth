@@ -18,16 +18,35 @@ ConfirmedDecision = Literal[
     "rejected",
 ]
 
-def recommendation_for_score(score: int) -> DecisionRecommendation:
-    """Return the recommended review decision for a score."""
+
+def recommendation_for_score(
+    score: int,
+    *,
+    critical_issue: bool = False,
+) -> DecisionRecommendation:
+    """Return a review recommendation using score and critical issues.
+
+    A critical issue prevents approval, regardless of numerical score.
+    Scores below 5 remain rejected.
+    """
+
+    if isinstance(score, bool) or not isinstance(score, int):
+        raise ValueError("Review score must be an integer.")
+
+    if not 0 <= score <= 10:
+        raise ValueError("Review score must be between 0 and 10.")
+
+    if score < 5:
+        return "reject"
+
+    if critical_issue:
+        return "needs_revision"
 
     if score >= 8:
         return "approve"
 
-    if score >= 5:
-        return "needs_revision"
+    return "needs_revision"
 
-    return "reject"
 
 class CriterionScores(BaseModel):
     "Individual human-review criterion scores." 
@@ -68,6 +87,8 @@ class ReviewDecision(BaseModel):
 
     recommended_decision: DecisionRecommendation
 
+    critical_issue: bool = False
+
     rationale: str = Field(min_length=1)
 
     status: Literal[
@@ -87,7 +108,10 @@ class ReviewDecision(BaseModel):
                 "total_score does not match individual criterion score"
             )
 
-        expected = recommendation_for_score(self.total_score)
+        expected = recommendation_for_score(
+                    self.total_score,
+                    critical_issue=self.critical_issue,
+                )
 
         if self.recommended_decision != expected:
             raise ValueError(
