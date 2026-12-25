@@ -46,3 +46,4 @@ outputs/
 checkpoints/
 
 data/review/current_revision.json
+data/review/*.bak
