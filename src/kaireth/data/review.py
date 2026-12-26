@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from os import replace
@@ -252,12 +253,15 @@ def load_review_ledger(
     return entries
 
 
+
 def confirm_review_entries(
     entries: list[ReviewDecision],
     reviewer: str,
     reviewed_at: datetime | None = None,
+    decisions: Mapping[str, ConfirmedDecision] | None = None,
+    override_reasons: Mapping[str, str] | None = None,
 ) -> list[ReviewDecision]:
-    """Confirm a batch of human-reviewed recommendations."""
+    """Confirm pending reviews using recommendations or explicit human decisions."""
 
     if not reviewer or not reviewer.strip():
         raise ValueError("Reviewer must not be empty.")
@@ -267,7 +271,6 @@ def confirm_review_entries(
 
     validate_unique_ids(entries)
 
-    # This operation is intended to confirm pending decisions once.
     for entry in entries:
         if entry.status != "awaiting_human_confirmation":
             raise ValueError(
@@ -279,24 +282,64 @@ def confirm_review_entries(
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise ValueError("Review timestamp must be timezone-aware.")
 
+    decisions = decisions or {}
+    override_reasons = override_reasons or {}
+
+    entry_ids = {entry.example_id for entry in entries}
+
+    unknown_decisions = set(decisions) - entry_ids
+    unknown_reasons = set(override_reasons) - entry_ids
+
+    if unknown_decisions:
+        raise ValueError(
+            f"Decisions contain unknown IDs: {sorted(unknown_decisions)}"
+        )
+
+    if unknown_reasons:
+        raise ValueError(
+            f"Override reasons contain unknown IDs: {sorted(unknown_reasons)}"
+        )
+
+    if set(override_reasons) - set(decisions):
+        raise ValueError(
+            "Override reasons must correspond to explicitly supplied decisions."
+        )
+
     decision_mapping = {
         "approve": "approved",
         "needs_revision": "needs_revision",
         "reject": "rejected",
     }
 
+    valid_decisions = set(decision_mapping.values())
     confirmed_entries = []
 
     for entry in entries:
+        recommended = decision_mapping[entry.recommended_decision]
+        confirmed = decisions.get(entry.example_id, recommended)
+
+        if confirmed not in valid_decisions:
+            raise ValueError(
+                f"Invalid confirmed decision for {entry.example_id}: "
+                f"{confirmed}"
+            )
+
+        override_reason = override_reasons.get(entry.example_id)
+
+        if confirmed != recommended:
+            if not override_reason or not override_reason.strip():
+                raise ValueError(
+                    f"Override explanation required for {entry.example_id}."
+                )
+
         data = entry.model_dump(mode="python")
 
         data.update({
             "status": "confirmed",
-            "confirmed_decision": decision_mapping[
-                entry.recommended_decision
-            ],
+            "confirmed_decision": confirmed,
             "reviewer": reviewer.strip(),
             "reviewed_at": timestamp,
+            "override_reason": override_reason,
         })
 
         confirmed_entries.append(
@@ -304,9 +347,3 @@ def confirm_review_entries(
         )
 
     return confirmed_entries
-
-
-
-
-
-

@@ -1,9 +1,11 @@
 
+import argparse
 import json
 from collections import Counter
 from pathlib import Path
 
 from kaireth.data.review import (
+    ConfirmedDecision,
     confirm_review_entries,
     load_review_ledger,
     write_review_ledger,
@@ -12,135 +14,335 @@ from kaireth.data.review import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-CANDIDATE_PATH = (
-    PROJECT_ROOT
-    / "outputs"
-    / "review"
-    / "synth_ethics_candidates.jsonl"
+DEFAULT_CANDIDATE_PATH = (
+    PROJECT_ROOT / "outputs/review/day7_scenario_candidates.jsonl"
 )
 
-LEDGER_PATH = (
-    PROJECT_ROOT
-    / "data"
-    / "review"
-    / "review_decisions.jsonl"
+DEFAULT_LEDGER_PATH = (
+    PROJECT_ROOT / "data/review/review_decisions.jsonl"
 )
 
-EXPECTED_RECORDS = 20
+EXPECTED_SCENARIO_RECORDS = 15
 
-EXPECTED_RECOMMENDATIONS = Counter({
-    "needs_revision": 15,
-    "reject": 5,
-})
+VALID_DECISIONS = {
+    "approved",
+    "needs_revision",
+    "rejected",
+}
 
 
-def load_candidate_ids(path: Path) -> set[str]:
-    """Load and validate all candidate IDs."""
+def load_scenario_candidate_ids(
+    path: Path,
+    scenario_id: str,
+) -> set[str]:
+    """Load candidate IDs belonging to exactly one scenario."""
 
     if not path.is_file():
         raise FileNotFoundError(
             f"Candidate dataset not found: {path}"
         )
 
-    ids = set()
+    all_ids = set()
+    selected_ids = set()
 
     with path.open("r", encoding="utf-8") as file:
         for line_number, line in enumerate(file, start=1):
             if not line.strip():
                 continue
 
-            record = json.loads(line)
-            example_id = record.get("id")
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Invalid candidate JSON at line {line_number}."
+                ) from exc
 
-            if not isinstance(example_id, str) or not example_id.strip():
+            example_id = record.get("id")
+            metadata = record.get("metadata")
+
+            if (
+                not isinstance(example_id, str)
+                or not example_id.strip()
+            ):
                 raise ValueError(
                     f"Invalid candidate ID at line {line_number}."
                 )
 
-            if example_id in ids:
+            if example_id in all_ids:
                 raise ValueError(
                     f"Duplicate candidate ID: {example_id}"
                 )
 
-            ids.add(example_id)
+            all_ids.add(example_id)
 
-    return ids
+            if not isinstance(metadata, dict):
+                raise ValueError(
+                    f"Invalid metadata at line {line_number}."
+                )
+
+            if metadata.get("scenario_id") == scenario_id:
+                selected_ids.add(example_id)
+
+    if len(selected_ids) != EXPECTED_SCENARIO_RECORDS:
+        raise ValueError(
+            f"Expected {EXPECTED_SCENARIO_RECORDS} candidates "
+            f"for {scenario_id}, found {len(selected_ids)}."
+        )
+
+    return selected_ids
+
+
+def parse_assignments(
+    values: list[str],
+    argument_name: str,
+) -> dict[str, str]:
+    """Parse repeated EXAMPLE_ID=VALUE CLI arguments."""
+
+    assignments = {}
+
+    for value in values:
+        if "=" not in value:
+            raise ValueError(
+                f"Invalid {argument_name}: {value}. "
+                "Expected EXAMPLE_ID=VALUE."
+            )
+
+        example_id, assigned_value = value.split("=", 1)
+
+        example_id = example_id.strip()
+        assigned_value = assigned_value.strip()
+
+        if not example_id or not assigned_value:
+            raise ValueError(
+                f"Empty ID or value in {argument_name}: {value}"
+            )
+
+        if example_id in assignments:
+            raise ValueError(
+                f"Duplicate {argument_name} for {example_id}."
+            )
+
+        assignments[example_id] = assigned_value
+
+    return assignments
+
+
+def confirm_scenario(
+    entries,
+    candidate_ids: set[str],
+    decisions: dict[str, ConfirmedDecision],
+    override_reasons: dict[str, str],
+    reviewer: str,
+):
+    """Confirm one scenario while preserving all other ledger entries."""
+
+    ledger_by_id = {
+        entry.example_id: entry
+        for entry in entries
+    }
+
+    ledger_ids = set(ledger_by_id)
+
+    missing_reviews = candidate_ids - ledger_ids
+
+    if missing_reviews:
+        raise ValueError(
+            f"Missing ledger entries: {sorted(missing_reviews)}"
+        )
+
+    if not candidate_ids.issubset(ledger_ids):
+        raise ValueError("Candidate and ledger IDs do not match.")
+
+    if set(decisions) != candidate_ids:
+        raise ValueError(
+            "Explicit decisions must cover exactly the selected "
+            "scenario IDs. "
+            f"Missing: {sorted(candidate_ids - set(decisions))}; "
+            f"unknown: {sorted(set(decisions) - candidate_ids)}"
+        )
+
+    invalid_decisions = {
+        example_id: decision
+        for example_id, decision in decisions.items()
+        if decision not in VALID_DECISIONS
+    }
+
+    if invalid_decisions:
+        raise ValueError(
+            f"Invalid confirmed decisions: {invalid_decisions}"
+        )
+
+    if not set(override_reasons).issubset(candidate_ids):
+        raise ValueError(
+            "Override reasons contain IDs outside the selected scenario."
+        )
+
+    selected_entries = [
+        ledger_by_id[example_id]
+        for example_id in candidate_ids
+    ]
+
+    confirmed_entries = confirm_review_entries(
+        selected_entries,
+        reviewer=reviewer,
+        decisions=decisions,
+        override_reasons=override_reasons,
+    )
+
+    confirmed_by_id = {
+        entry.example_id: entry
+        for entry in confirmed_entries
+    }
+
+    # Merge confirmed records into the original full ledger.
+    merged_entries = [
+        confirmed_by_id.get(entry.example_id, entry)
+        for entry in entries
+    ]
+
+    return merged_entries, confirmed_entries
 
 
 def main() -> None:
-    print("\nKAIRETH — BATCH REVIEW CONFIRMATION\n")
-
-    if not LEDGER_PATH.is_file():
-        raise FileNotFoundError(
-            f"Review ledger not found: {LEDGER_PATH}"
-        )
-
-    # Load all existing pending decisions.
-    entries = load_review_ledger(LEDGER_PATH)
-
-    if len(entries) != EXPECTED_RECORDS:
-        raise ValueError(
-            f"Expected {EXPECTED_RECORDS} records, "
-            f"found {len(entries)}."
-        )
-
-    recommendations = Counter(
-        entry.recommended_decision for entry in entries
+    parser = argparse.ArgumentParser(
+        description="Confirm human review decisions for one scenario."
     )
 
-    if recommendations != EXPECTED_RECOMMENDATIONS:
-        raise ValueError(
-            f"Unexpected recommendation distribution: "
-            f"{recommendations}"
-        )
-
-    # Verify that every ledger ID belongs to a real candidate.
-    candidate_ids = load_candidate_ids(CANDIDATE_PATH)
-    ledger_ids = {entry.example_id for entry in entries}
-
-    if candidate_ids != ledger_ids:
-        raise ValueError(
-            "Candidate and review-ledger IDs do not match.\n"
-            f"Missing reviews: {sorted(candidate_ids - ledger_ids)}\n"
-            f"Unknown reviews: {sorted(ledger_ids - candidate_ids)}"
-        )
-
-    # Confirm every decision using the user's batch confirmation.
-    confirmed_entries = confirm_review_entries(
-        entries,
-        reviewer="user",
+    parser.add_argument(
+        "--scenario-id",
+        required=True,
+        help="Scenario ID, e.g. SE-02226.",
     )
 
-    # Atomically persist the confirmed records.
-    write_review_ledger(
-        LEDGER_PATH,
-        confirmed_entries,
+    parser.add_argument(
+        "--candidate-path",
+        type=Path,
+        default=DEFAULT_CANDIDATE_PATH,
     )
 
-    # Read the file again to verify persistence.
-    verified_entries = load_review_ledger(LEDGER_PATH)
+    parser.add_argument(
+        "--ledger-path",
+        type=Path,
+        default=DEFAULT_LEDGER_PATH,
+    )
 
-    if len(verified_entries) != EXPECTED_RECORDS:
-        raise RuntimeError("Post-write record count verification failed.")
+    parser.add_argument(
+        "--decision",
+        action="append",
+        default=[],
+        metavar="EXAMPLE_ID=DECISION",
+        help="Explicit human decision. Repeat for every selected record.",
+    )
 
-    if not all(
-        entry.status == "confirmed"
-        for entry in verified_entries
-    ):
-        raise RuntimeError("Some review records remain unconfirmed.")
+    parser.add_argument(
+        "--override-reason",
+        action="append",
+        default=[],
+        metavar="EXAMPLE_ID=REASON",
+    )
 
-    final_counts = Counter(
+    parser.add_argument(
+        "--reviewer",
+        default="user",
+    )
+
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and preview without writing the ledger.",
+    )
+
+    args = parser.parse_args()
+
+    decisions = parse_assignments(
+        args.decision,
+        "--decision",
+    )
+
+    override_reasons = parse_assignments(
+        args.override_reason,
+        "--override-reason",
+    )
+
+    candidate_ids = load_scenario_candidate_ids(
+        args.candidate_path,
+        args.scenario_id,
+    )
+
+    entries = load_review_ledger(args.ledger_path)
+
+    original_count = len(entries)
+
+    merged_entries, confirmed_entries = confirm_scenario(
+        entries=entries,
+        candidate_ids=candidate_ids,
+        decisions=decisions,
+        override_reasons=override_reasons,
+        reviewer=args.reviewer,
+    )
+
+    decision_counts = Counter(
         entry.confirmed_decision
-        for entry in verified_entries
+        for entry in confirmed_entries
     )
 
-    print(f"Candidate IDs verified: {len(candidate_ids)}")
-    print(f"Confirmed records: {len(verified_entries)}")
-    print(f"Approved: {final_counts['approved']}")
-    print(f"Needs revision: {final_counts['needs_revision']}")
-    print(f"Rejected: {final_counts['rejected']}")
-    print(f"\nLedger updated: {LEDGER_PATH}")
-    print("\nBatch confirmation successful!\n")
+    print("\nKAIRETH — SCENARIO REVIEW CONFIRMATION\n")
+    print(f"Scenario: {args.scenario_id}")
+    print(f"Candidate records: {len(candidate_ids)}")
+    print(f"Ledger records: {original_count}")
+    print(f"Approved: {decision_counts['approved']}")
+    print(f"Needs revision: {decision_counts['needs_revision']}")
+    print(f"Rejected: {decision_counts['rejected']}")
+    print(f"Overrides: {len(override_reasons)}")
+
+    if args.dry_run:
+        print("\nDRY RUN: no files were modified.")
+        return
+
+    write_review_ledger(
+        args.ledger_path,
+        merged_entries,
+    )
+
+    # Verify the persisted ledger.
+    verified_entries = load_review_ledger(args.ledger_path)
+
+    if len(verified_entries) != original_count:
+        raise RuntimeError(
+            "Ledger record count changed unexpectedly."
+        )
+
+    verified_by_id = {
+        entry.example_id: entry
+        for entry in verified_entries
+    }
+
+    original_by_id = {
+        entry.example_id: entry
+        for entry in entries
+    }
+
+    for example_id, original in original_by_id.items():
+        verified = verified_by_id.get(example_id)
+
+        if verified is None:
+            raise RuntimeError(
+                f"Ledger record disappeared: {example_id}"
+            )
+
+        if example_id in candidate_ids:
+            if verified.status != "confirmed":
+                raise RuntimeError(
+                    f"Confirmation failed: {example_id}"
+                )
+        elif verified != original:
+            raise RuntimeError(
+                f"Unselected record changed: {example_id}"
+            )
+
+    print(f"\nLedger verified: {len(verified_entries)} records")
+    print(f"Ledger updated: {args.ledger_path}")
+    print("\nScenario confirmation successful!\n")
 
 
 if __name__ == "__main__":

@@ -281,5 +281,103 @@ class TestReviewDecision(unittest.TestCase):
             )
 
 
+    def test_human_override_is_recorded(self):
+        entry = make_entry(
+            "override-001",
+            scores=(1, 1, 1, 1, 1),
+        )
+
+        confirmed = confirm_review_entries(
+            [entry],
+            reviewer="user",
+            decisions={"override-001": "rejected"},
+            override_reasons={
+                "override-001": (
+                    "Fundamental misapplication of the assigned framework."
+                )
+            },
+        )
+
+        self.assertEqual(
+            confirmed[0].confirmed_decision,
+            "rejected",
+        )
+        self.assertEqual(
+            confirmed[0].override_reason,
+            "Fundamental misapplication of the assigned framework.",
+        )
+
+    def test_override_requires_explanation(self):
+        entry = make_entry(
+            "override-002",
+            scores=(1, 1, 1, 1, 1),
+        )
+
+        with self.assertRaises(ValueError):
+            confirm_review_entries(
+                [entry],
+                reviewer="user",
+                decisions={"override-002": "rejected"},
+            )
+
+    def test_unknown_decision_id_is_rejected(self):
+        entry = make_entry("known-001")
+
+        with self.assertRaises(ValueError):
+            confirm_review_entries(
+                [entry],
+                reviewer="user",
+                decisions={"unknown-001": "rejected"},
+            )
+
+    def test_unknown_override_reason_id_is_rejected(self):
+        entry = make_entry("known-002")
+
+        with self.assertRaises(ValueError):
+            confirm_review_entries(
+                [entry],
+                reviewer="user",
+                override_reasons={
+                    "unknown-002": "Unknown record."
+                },
+            )
+
+    def test_override_reason_requires_explicit_decision(self):
+        entry = make_entry("known-003")
+
+        with self.assertRaises(ValueError):
+            confirm_review_entries(
+                [entry],
+                reviewer="user",
+                override_reasons={
+                    "known-003": "Unnecessary override."
+                },
+            )
+
+    def test_selective_confirmation_leaves_unselected_records_unchanged(self):
+        entries = [
+            make_entry("selected-001"),
+            make_entry(
+                "unselected-001",
+                scores=(1, 1, 1, 1, 1),
+            ),
+        ]
+
+        selected = confirm_review_entries(
+            [entries[0]],
+            reviewer="user",
+        )
+
+        updated = [selected[0], entries[1]]
+
+        self.assertEqual(updated[0].status, "confirmed")
+        self.assertEqual(
+            updated[1].status,
+            "awaiting_human_confirmation",
+        )
+        self.assertIsNone(updated[1].confirmed_decision)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
