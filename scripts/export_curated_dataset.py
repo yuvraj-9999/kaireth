@@ -13,6 +13,20 @@ CANDIDATES_PATH = (
     / "synth_ethics_candidates.jsonl"
 )
 
+DAY7_CANDIDATES_PATH = (
+    PROJECT_ROOT
+    / "outputs"
+    / "review"
+    / "day7_scenario_candidates.jsonl"
+)
+
+SCENARIO_HISTORY_PATH = (
+    PROJECT_ROOT
+    / "data"
+    / "review"
+    / "scenario_history.jsonl"
+)
+
 REVIEWS_PATH = (
     PROJECT_ROOT
     / "data"
@@ -45,6 +59,11 @@ MANIFEST_PATH = (
 def main() -> None:
     manifest = export_curated_dataset(
         candidates_path=CANDIDATES_PATH,
+        additional_candidates_paths=[
+            DAY7_CANDIDATES_PATH,
+        ],
+        scenario_candidates_path=DAY7_CANDIDATES_PATH,
+        scenario_history_path=SCENARIO_HISTORY_PATH,
         reviews_path=REVIEWS_PATH,
         revisions_path=REVISIONS_PATH,
         output_path=OUTPUT_PATH,
@@ -62,6 +81,10 @@ def main() -> None:
     print(f"Included records:    {summary['included_records']}")
     print(f"Excluded records:    {summary['excluded_records']}")
     print(f"Distinct scenarios:  {summary['distinct_scenarios']}")
+
+    print("\nScenario resolution:")
+    for status, count in summary["scenario_resolution_counts"].items():
+        print(f"  {status}: {count}")
 
     print("\nFramework coverage:")
     for framework, count in summary["framework_counts"].items():

@@ -134,7 +134,7 @@ def confirm_scenario(
     override_reasons: dict[str, str],
     reviewer: str,
 ):
-    """Confirm one scenario while preserving all other ledger entries."""
+    """Confirm pending entries while preserving existing confirmations."""
 
     ledger_by_id = {
         entry.example_id: entry
@@ -149,9 +149,6 @@ def confirm_scenario(
         raise ValueError(
             f"Missing ledger entries: {sorted(missing_reviews)}"
         )
-
-    if not candidate_ids.issubset(ledger_ids):
-        raise ValueError("Candidate and ledger IDs do not match.")
 
     if set(decisions) != candidate_ids:
         raise ValueError(
@@ -182,25 +179,90 @@ def confirm_scenario(
         for example_id in candidate_ids
     ]
 
-    confirmed_entries = confirm_review_entries(
-        selected_entries,
-        reviewer=reviewer,
-        decisions=decisions,
-        override_reasons=override_reasons,
-    )
+    pending_entries = [
+        entry
+        for entry in selected_entries
+        if entry.status == "awaiting_human_confirmation"
+    ]
+
+    existing_confirmed = [
+        entry
+        for entry in selected_entries
+        if entry.status == "confirmed"
+    ]
+
+    # Existing decisions must agree with the supplied decisions.
+    for entry in existing_confirmed:
+        requested = decisions[entry.example_id]
+
+        if entry.confirmed_decision != requested:
+            raise ValueError(
+                f"Existing confirmation mismatch for "
+                f"'{entry.example_id}': "
+                f"ledger={entry.confirmed_decision}, "
+                f"requested={requested}."
+            )
+
+    invalid_statuses = [
+        entry.example_id
+        for entry in selected_entries
+        if entry.status not in {
+            "awaiting_human_confirmation",
+            "confirmed",
+        }
+    ]
+
+    if invalid_statuses:
+        raise ValueError(
+            f"Unsupported review statuses: {invalid_statuses}"
+        )
+
+    # Only pending records are passed to the confirmation function.
+    pending_decisions = {
+        example_id: decision
+        for example_id, decision in decisions.items()
+        if example_id in {
+            entry.example_id for entry in pending_entries
+        }
+    }
+
+    pending_override_reasons = {
+        example_id: reason
+        for example_id, reason in override_reasons.items()
+        if example_id in pending_decisions
+    }
+
+    newly_confirmed = []
+
+    if pending_entries:
+        newly_confirmed = confirm_review_entries(
+            pending_entries,
+            reviewer=reviewer,
+            decisions=pending_decisions,
+            override_reasons=pending_override_reasons,
+        )
 
     confirmed_by_id = {
         entry.example_id: entry
-        for entry in confirmed_entries
+        for entry in newly_confirmed
     }
 
-    # Merge confirmed records into the original full ledger.
+    # Preserve existing confirmations and all unrelated records.
     merged_entries = [
         confirmed_by_id.get(entry.example_id, entry)
         for entry in entries
     ]
 
-    return merged_entries, confirmed_entries
+    final_selected = [
+        next(
+            entry
+            for entry in merged_entries
+            if entry.example_id == example_id
+        )
+        for example_id in candidate_ids
+    ]
+
+    return merged_entries, final_selected, newly_confirmed
 
 
 def main() -> None:
@@ -273,23 +335,26 @@ def main() -> None:
 
     original_count = len(entries)
 
-    merged_entries, confirmed_entries = confirm_scenario(
-        entries=entries,
-        candidate_ids=candidate_ids,
-        decisions=decisions,
-        override_reasons=override_reasons,
-        reviewer=args.reviewer,
+    merged_entries, selected_entries, newly_confirmed = (
+        confirm_scenario(
+            entries=entries,
+            candidate_ids=candidate_ids,
+            decisions=decisions,
+            override_reasons=override_reasons,
+            reviewer=args.reviewer,
+        )
     )
 
     decision_counts = Counter(
         entry.confirmed_decision
-        for entry in confirmed_entries
+        for entry in selected_entries
     )
 
     print("\nKAIRETH — SCENARIO REVIEW CONFIRMATION\n")
     print(f"Scenario: {args.scenario_id}")
     print(f"Candidate records: {len(candidate_ids)}")
-    print(f"Ledger records: {original_count}")
+    print(f"Already confirmed: {len(selected_entries) - len(newly_confirmed)}")
+    print(f"Newly confirmed: {len(newly_confirmed)}")
     print(f"Approved: {decision_counts['approved']}")
     print(f"Needs revision: {decision_counts['needs_revision']}")
     print(f"Rejected: {decision_counts['rejected']}")
@@ -331,10 +396,17 @@ def main() -> None:
             )
 
         if example_id in candidate_ids:
-            if verified.status != "confirmed":
+            expected = next(
+                entry
+                for entry in merged_entries
+                if entry.example_id == example_id
+            )
+
+            if verified != expected:
                 raise RuntimeError(
-                    f"Confirmation failed: {example_id}"
+                    f"Selected record verification failed: {example_id}"
                 )
+
         elif verified != original:
             raise RuntimeError(
                 f"Unselected record changed: {example_id}"

@@ -1,3 +1,4 @@
+
 import json
 
 from collections import Counter, defaultdict
@@ -18,6 +19,11 @@ from kaireth.data.revisions import (
     CandidateRevision,
     load_revision_history,
     validate_revision_history,
+)
+from kaireth.data.scenario_history import load_scenario_history
+from kaireth.data.scenario_resolution import (
+    resolve_scenario_versions,
+    reconstruct_scenario_prompt,
 )
 from kaireth.data.schemas import TrainingExample
 
@@ -84,6 +90,31 @@ def _build_unique_index(
     return indexed
 
 
+def _replace_user_content(
+    candidate: TrainingExample,
+    user_content: str,
+) -> TrainingExample:
+    """Create a copy with only the user message replaced."""
+
+    payload = candidate.model_dump(mode="json")
+
+    user_indexes = [
+        index
+        for index, message in enumerate(payload["messages"])
+        if message["role"] == "user"
+    ]
+
+    if len(user_indexes) != 1:
+        raise ValueError(
+            f"Candidate '{candidate.id}' must contain exactly "
+            "one user message."
+        )
+
+    payload["messages"][user_indexes[0]]["content"] = user_content
+
+    return TrainingExample.model_validate(payload)
+
+
 def _replace_assistant_content(
     candidate: TrainingExample,
     assistant_content: str,
@@ -122,6 +153,7 @@ def build_curated_examples(
     candidates: list[TrainingExample],
     reviews: list[ReviewDecision],
     revisions: list[CandidateRevision],
+    scenario_provenance: dict[str, dict] | None = None,
 ) -> CurationBuild:
     """
     Select approved records and integrate their latest approved revisions.
@@ -278,6 +310,16 @@ def build_curated_examples(
                 "training source split."
             )
 
+        if scenario_provenance is not None:
+            scenario_details = scenario_provenance.get(example_id)
+
+            if scenario_details is None:
+                raise ValueError(
+                    f"Missing scenario provenance for '{example_id}'."
+                )
+
+            provenance.update(scenario_details)
+
         curated = _replace_assistant_content(
             candidate,
             final_content,
@@ -299,9 +341,15 @@ def export_curated_dataset(
     revisions_path: str | Path,
     output_path: str | Path,
     manifest_path: str | Path,
+    additional_candidates_paths: list[str | Path] | None = None,
+    scenario_candidates_path: str | Path | None = None,
+    scenario_history_path: str | Path | None = None,
 ) -> dict:
     """
     Build the approved research subset and export its provenance manifest.
+
+    Supports multiple candidate batches and optional verified
+    scenario-version resolution.
     """
 
     candidates_path = Path(candidates_path)
@@ -310,31 +358,168 @@ def export_curated_dataset(
     output_path = Path(output_path)
     manifest_path = Path(manifest_path)
 
-    source_paths = {
-        candidates_path.resolve(),
+    additional_paths = [
+        Path(path)
+        for path in (additional_candidates_paths or [])
+    ]
+
+    candidate_paths = [
+        candidates_path,
+        *additional_paths,
+    ]
+
+    resolved_candidate_paths = [
+        path.resolve()
+        for path in candidate_paths
+    ]
+
+    if len(set(resolved_candidate_paths)) != len(resolved_candidate_paths):
+        raise ValueError("Duplicate candidate input paths.")
+
+    source_paths = set(resolved_candidate_paths)
+
+    source_paths.update({
         reviews_path.resolve(),
         revisions_path.resolve(),
-    }
+    })
 
-    if output_path.resolve() in source_paths:
-        raise ValueError("Dataset output cannot overwrite a source file.")
+    if scenario_history_path is not None:
+        scenario_history_path = Path(scenario_history_path)
+        source_paths.add(scenario_history_path.resolve())
 
-    if manifest_path.resolve() in source_paths:
-        raise ValueError("Manifest output cannot overwrite a source file.")
+    for output in (output_path, manifest_path):
+        if output.resolve() in source_paths:
+            raise ValueError(
+                "Output cannot overwrite a source file."
+            )
 
     if output_path.resolve() == manifest_path.resolve():
         raise ValueError(
             "Dataset and manifest must have different output paths."
         )
 
-    candidates = _load_candidates(candidates_path)
+    # Load and combine candidate batches.
+    candidates = []
+    batch_hashes = {}
+
+    for path in candidate_paths:
+        batch_candidates = _load_candidates(path)
+
+        candidates.extend(batch_candidates)
+        batch_hashes[path.resolve()] = sha256_file(path)
+
+    # Reject duplicate IDs across all candidate batches.
+    _build_unique_index(
+        candidates,
+        "id",
+        "candidate",
+    )
+
     reviews = load_review_ledger(reviews_path)
     revisions = load_revision_history(revisions_path)
+
+    # Default provenance: legacy candidates retain their original prompts.
+    scenario_provenance = {}
+
+    for path in candidate_paths:
+        batch_candidates = _load_candidates(path)
+
+        for candidate in batch_candidates:
+            scenario_provenance[candidate.id] = {
+                "scenario_resolution_status": "legacy_unversioned",
+                "scenario_version": None,
+                "scenario_sha256": None,
+                "scenario_source_batch_sha256": None,
+            }
+
+    # Resolve versioned scenario candidates when configured.
+    if scenario_candidates_path is not None:
+        if scenario_history_path is None:
+            raise ValueError(
+                "Scenario history path is required when "
+                "scenario candidates are supplied."
+            )
+
+        scenario_candidates_path = Path(scenario_candidates_path)
+
+        if scenario_candidates_path.resolve() not in source_paths:
+            raise ValueError(
+                "Scenario candidate file must also be included "
+                "in candidate input paths."
+            )
+
+        scenario_candidates = _load_candidates(
+            scenario_candidates_path
+        )
+
+        history = load_scenario_history(scenario_history_path)
+
+        batch_hash = sha256_file(scenario_candidates_path)
+
+        resolutions = resolve_scenario_versions(
+            candidates=scenario_candidates,
+            history_entries=history,
+            source_batch_sha256=batch_hash,
+        )
+
+        original_versions = {
+            (entry.arm, entry.scenario_id): entry
+            for entry in history
+            if entry.version == 1
+        }
+
+        candidate_lookup = {
+            candidate.id: candidate
+            for candidate in candidates
+        }
+
+        for scenario_candidate in scenario_candidates:
+            candidate = candidate_lookup[scenario_candidate.id]
+
+            key = (
+                candidate.metadata.arm,
+                candidate.metadata.scenario_id,
+            )
+
+            original_entry = original_versions.get(key)
+            resolution = resolutions.get(key)
+
+            if original_entry is None or resolution is None:
+                raise ValueError(
+                    f"Missing scenario history for {key}."
+                )
+
+            resolved_prompt = reconstruct_scenario_prompt(
+                candidate,
+                original_entry.scenario_text,
+                resolution,
+            )
+
+            # This modifies only the in-memory candidate copy.
+            candidate_lookup[candidate.id] = _replace_user_content(
+                candidate,
+                resolved_prompt,
+            )
+
+            scenario_provenance[candidate.id] = {
+                "scenario_resolution_status": "verified_versioned",
+                "scenario_version": resolution.version,
+                "scenario_sha256": resolution.scenario_sha256,
+                "scenario_source_batch_sha256": (
+                    resolution.source_batch_sha256
+                ),
+            }
+
+        candidates = [
+            candidate_lookup[candidate.id]
+            for candidate in candidates
+        ]
 
     result = build_curated_examples(
         candidates=candidates,
         reviews=reviews,
         revisions=revisions,
+        scenario_provenance=scenario_provenance,
     )
 
     if not result.examples:
@@ -342,7 +527,7 @@ def export_curated_dataset(
             "Curation produced zero eligible examples."
         )
 
-    # Reuse the shared export infrastructure.
+    # Export the curated training examples.
     exported_count = export_jsonl(
         result.examples,
         output_path,
@@ -368,8 +553,13 @@ def export_curated_dataset(
         for revision in revisions
     )
 
+    resolution_counts = Counter(
+        record["scenario_resolution_status"]
+        for record in result.included
+    )
+
     manifest = {
-        "manifest_version": 1,
+        "manifest_version": 2,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "dataset_type": "curated_research_subset",
         "training_ready": False,
@@ -391,8 +581,14 @@ def export_curated_dataset(
                 "The latest confirmed revision controls eligibility."
             ),
             "source_preservation": (
-                "Original candidate files remain unchanged. "
-                "Only the assistant response is replaced."
+                "Original candidate files and review ledgers remain "
+                "unchanged. Approved scenario prompts are assembled "
+                "in memory during curation."
+            ),
+            "scenario_version_policy": (
+                "Versioned scenarios require verified source-batch "
+                "hashes, exact source IDs, original scenario text "
+                "and approved latest history entries."
             ),
         },
         "review_limitation": (
@@ -407,20 +603,31 @@ def export_curated_dataset(
             "included_records": exported_count,
             "excluded_records": len(result.excluded),
             "distinct_scenarios": len(scenario_counts),
+            "scenario_resolution_counts": dict(
+                sorted(resolution_counts.items())
+            ),
             "initial_decision_counts": dict(
                 sorted(initial_decision_counts.items())
             ),
             "revision_decision_counts": dict(
                 sorted(revision_decision_counts.items())
             ),
-            "scenario_counts": dict(sorted(scenario_counts.items())),
-            "framework_counts": dict(sorted(framework_counts.items())),
+            "scenario_counts": dict(
+                sorted(scenario_counts.items())
+            ),
+            "framework_counts": dict(
+                sorted(framework_counts.items())
+            ),
         },
         "source_files": {
-            "candidates": {
-                "filename": candidates_path.name,
-                "sha256": sha256_file(candidates_path),
-            },
+            "candidate_batches": [
+                {
+                    "filename": path.name,
+                    "sha256": batch_hashes[path.resolve()],
+                    "records": len(_load_candidates(path)),
+                }
+                for path in candidate_paths
+            ],
             "reviews": {
                 "filename": reviews_path.name,
                 "sha256": sha256_file(reviews_path),
@@ -429,6 +636,14 @@ def export_curated_dataset(
                 "filename": revisions_path.name,
                 "sha256": sha256_file(revisions_path),
             },
+            "scenario_history": (
+                {
+                    "filename": scenario_history_path.name,
+                    "sha256": sha256_file(scenario_history_path),
+                }
+                if scenario_history_path is not None
+                else None
+            ),
         },
         "output": {
             "filename": output_path.name,
