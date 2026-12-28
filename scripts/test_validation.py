@@ -9,6 +9,7 @@ from kaireth.data.validation import validate_training_example
 
 def make_example(
     *,
+    source="PleIAs/synth-ethics",
     framework_code="1A",
     framework_name="Classical utilitarianism",
     source_split="train",
@@ -32,7 +33,7 @@ def make_example(
             ),
         ],
         metadata=DatasetMetadata(
-            source="PleIAs/synth-ethics",
+            source=source,
             source_subset=source_subset,
             source_license=source_license,
             source_id="ethical_reasoning_SE-01466__1A",
@@ -51,14 +52,14 @@ def main():
 
     print("KAIRETH — VALIDATION TESTS")
 
-    # Test 1: Approved, licensed core training example.
+    # Test 1: Approved, licensed Synth-Ethics example.
     example = make_example()
     report = validate_training_example(example)
 
     assert report.is_valid
     assert report.training_eligible
 
-    print("\n[PASS] Approved core example is training-eligible.")
+    print("\n[PASS] Approved Synth-Ethics example is training-eligible.")
 
     # Test 2: Pending review.
     example = make_example(review_status="pending")
@@ -115,14 +116,14 @@ def main():
 
     print("[PASS] Framework 6A is excluded from the core experiment.")
 
-    # Test 7: Missing license.
+    # Test 7: Missing licence.
     example = make_example(source_license=None)
     report = validate_training_example(example)
 
     assert not report.is_valid
     assert not report.training_eligible
 
-    print("[PASS] Missing license information is rejected.")
+    print("[PASS] Missing licence information is rejected.")
 
     # Test 8: Unknown framework code.
     example = make_example(
@@ -135,6 +136,64 @@ def main():
     assert not report.training_eligible
 
     print("[PASS] Unknown framework code is rejected.")
+
+    # Test 9: Original Kaireth material with CC BY 4.0.
+    example = make_example(
+        source="kaireth",
+        source_subset="original_scenarios",
+        source_license="CC-BY-4.0",
+    )
+    report = validate_training_example(example)
+
+    assert report.is_valid
+    assert report.training_eligible
+
+    print("[PASS] Kaireth CC BY 4.0 material is accepted.")
+
+    # Test 10: Incorrect licence assigned to Kaireth.
+    example = make_example(
+        source="kaireth",
+        source_subset="original_scenarios",
+        source_license="Apache-2.0",
+    )
+    report = validate_training_example(example)
+
+    assert not report.is_valid
+    assert any(
+        issue.code == "license_source_mismatch"
+        for issue in report.errors
+    )
+
+    print("[PASS] Incorrect Kaireth licence is rejected.")
+
+    # Test 11: Incorrect licence assigned to Synth-Ethics.
+    example = make_example(
+        source_license="CC-BY-4.0",
+    )
+    report = validate_training_example(example)
+
+    assert not report.is_valid
+    assert any(
+        issue.code == "license_source_mismatch"
+        for issue in report.errors
+    )
+
+    print("[PASS] Incorrect Synth-Ethics licence is rejected.")
+
+    # Test 12: Unknown source.
+    example = make_example(
+        source="unknown-dataset",
+        source_license="Apache-2.0",
+    )
+    report = validate_training_example(example)
+
+    assert not report.is_valid
+    assert any(
+        issue.code == "license_source_unregistered"
+        for issue in report.errors
+    )
+
+    print("[PASS] Unregistered source is rejected.")
 
     print("\nAll validation tests passed!")
 

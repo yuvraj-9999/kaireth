@@ -1,3 +1,4 @@
+
 from dataclasses import dataclass
 from typing import Literal
 
@@ -8,8 +9,16 @@ from kaireth.data.frameworks import (
 )
 
 SYNTH_ETHICS_SOURCE = "PleIAs/synth-ethics"
+KAIRETH_SOURCE = "kaireth"
 
 VALID_SYNTH_ETHICS_SPLITS = {"train", "test"}
+
+# Explicit source-to-licence registry.
+# Add new sources here only after verifying their licensing terms.
+SOURCE_LICENSES = {
+    KAIRETH_SOURCE: "cc-by-4.0",
+    SYNTH_ETHICS_SOURCE: "apache-2.0",
+}
 
 UNVERIFIED_LICENSE_VALUES = {
     "",
@@ -19,13 +28,15 @@ UNVERIFIED_LICENSE_VALUES = {
     "none",
 }
 
+
 @dataclass(frozen=True)
 class ValidationIssue:
-    """A single validation finding"""
+    """A single validation finding."""
 
     code: str
     message: str
     severity: Literal["error", "warning"]
+
 
 @dataclass(frozen=True)
 class ValidationReport:
@@ -53,12 +64,13 @@ class ValidationReport:
     def is_valid(self) -> bool:
         return len(self.errors) == 0
 
+
 def validate_training_example(
-    example: TrainingExample
+    example: TrainingExample,
 ) -> ValidationReport:
     """
-    Validate metadata and determine wheter an example
-    is eligible for kaireth's initial training dataset.
+    Validate metadata and determine whether an example
+    is eligible for Kaireth's initial training dataset.
 
     This function does not attempt to judge philosophical
     correctness or answer quality.
@@ -72,7 +84,7 @@ def validate_training_example(
     def add_issue(
         code: str,
         message: str,
-        severity: Literal["error", "warning"]
+        severity: Literal["error", "warning"],
     ) -> None:
         nonlocal eligible
 
@@ -99,6 +111,11 @@ def validate_training_example(
         )
         eligible = False
 
+    # --------------------------------------------------
+    # Source-specific licence validation
+    # --------------------------------------------------
+
+    source_value = metadata.source.strip()
     license_value = (
         metadata.source_license or ""
     ).strip().lower()
@@ -107,10 +124,37 @@ def validate_training_example(
         add_issue(
             code="license_unverified",
             message=(
-                "A verified license source is required before an example can enter training."        
+                "A verified licence declaration is required "
+                "before an example can enter training."
             ),
             severity="error",
         )
+
+    elif source_value not in SOURCE_LICENSES:
+        add_issue(
+            code="license_source_unregistered",
+            message=(
+                f"Source '{source_value}' has no registered "
+                "licensing policy. Verify and register the "
+                "source before using its examples."
+            ),
+            severity="error",
+        )
+
+    elif license_value != SOURCE_LICENSES[source_value]:
+        add_issue(
+            code="license_source_mismatch",
+            message=(
+                f"Source '{source_value}' expects licence "
+                f"'{SOURCE_LICENSES[source_value]}', "
+                f"but received '{license_value}'."
+            ),
+            severity="error",
+        )
+
+    # --------------------------------------------------
+    # Review status
+    # --------------------------------------------------
 
     if metadata.review_status == "rejected":
         add_issue(
@@ -118,22 +162,32 @@ def validate_training_example(
             message="This example has been explicitly rejected.",
             severity="error",
         )
-    
+
     elif metadata.review_status != "approved":
         add_warning(
             code="example_not_approved",
             message=(
-                f"Review status is '{metadata.review_status}'. Only approved examples can enter training."
+                f"Review status is '{metadata.review_status}'. "
+                "Only approved examples can enter training."
             ),
         )
+
+    # --------------------------------------------------
+    # Dataset split
+    # --------------------------------------------------
 
     if metadata.source_split != "train":
         add_warning(
             code="not_training_split",
             message=(
-                f"Source split is '{metadata.source_split}'. Only training-split examples are eligible."
+                f"Source split is '{metadata.source_split}'. "
+                "Only training-split examples are eligible."
             ),
         )
+
+    # --------------------------------------------------
+    # Framework validation
+    # --------------------------------------------------
 
     framework_code = metadata.framework_code
     framework_name = metadata.framework_name
@@ -142,7 +196,8 @@ def validate_training_example(
         add_issue(
             code="incomplete_framework_metadata",
             message=(
-                "Framework code and framework name must either both be present or both be absent."
+                "Framework code and framework name must "
+                "either both be present or both be absent."
             ),
             severity="error",
         )
@@ -153,7 +208,8 @@ def validate_training_example(
             add_issue(
                 code="unknown_frameworks",
                 message=(
-                    f"Framework code '{framework_code}' does not exist in the kaireth registry."
+                    f"Framework code '{framework_code}' "
+                    "does not exist in the Kaireth registry."
                 ),
                 severity="error",
             )
@@ -162,7 +218,9 @@ def validate_training_example(
             add_issue(
                 code="framework_name_mismatch",
                 message=(
-                    f"Framework code '{framework_code}' corresponds to '{FRAMEWORKS[framework_code]["name"]}', not '{framework_name}'."
+                    f"Framework code '{framework_code}' corresponds "
+                    f"to '{FRAMEWORKS[framework_code]['name']}', "
+                    f"not '{framework_name}'."
                 ),
                 severity="error",
             )
@@ -171,17 +229,23 @@ def validate_training_example(
             add_warning(
                 code="framework_outside_core_scope",
                 message=(
-                    f"Framework '{framework_code}' is not part of the initial 15-framework experiment."
+                    f"Framework '{framework_code}' is not part "
+                    "of the initial 15-framework experiment."
                 ),
             )
 
-    if metadata.source == SYNTH_ETHICS_SOURCE:
+    # --------------------------------------------------
+    # Synth-Ethics-specific validation
+    # --------------------------------------------------
+
+    if source_value == SYNTH_ETHICS_SOURCE:
 
         if metadata.source_subset == "traces":
             add_warning(
                 code="trace_subset_not_for_training",
                 message=(
-                    "Detailed traces are retained for autditing and review, not used directly as training input."
+                    "Detailed traces are retained for auditing "
+                    "and review, not used directly as training input."
                 ),
             )
 
@@ -189,8 +253,9 @@ def validate_training_example(
             add_issue(
                 code="unsupported_source_subset",
                 message=(
-                    f"Unsupoorted Synth-Ethics subset: "
-                    f"'{metadata.source_subset}'. The initial pipeline expects the SFT subset."
+                    "Unsupported Synth-Ethics subset: "
+                    f"'{metadata.source_subset}'. "
+                    "The initial pipeline expects the SFT subset."
                 ),
                 severity="error",
             )
@@ -220,5 +285,3 @@ def validate_training_example(
         issues=tuple(issues),
         training_eligible=eligible,
     )
-
-

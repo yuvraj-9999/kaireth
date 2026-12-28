@@ -79,6 +79,10 @@ Active research and development.
 
 Results and architectural decisions will be documented as experimentation progresses.
 
-## License
+## Licensing
 
-To be determined.
+- **Source code:** MIT License. See [LICENSE](LICENSE).
+- **Original Kaireth dataset material:** CC BY 4.0. See [LICENSE-DATA](LICENSE-DATA) and [DATASET_LICENSE.md](DATASET_LICENSE.md).
+- **Third-party material:** Retains its respective original licence and provenance.
+
+The CC BY 4.0 licence does not automatically apply to third-party datasets or pretrained model weights.
