@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 from kaireth.data.curation import export_curated_dataset
@@ -18,6 +17,13 @@ DAY7_CANDIDATES_PATH = (
     / "outputs"
     / "review"
     / "day7_scenario_candidates.jsonl"
+)
+
+DAY13_CANDIDATES_PATH = (
+    PROJECT_ROOT
+    / "outputs"
+    / "review"
+    / "kaireth_day13_candidates.jsonl"
 )
 
 SCENARIO_HISTORY_PATH = (
@@ -45,14 +51,14 @@ OUTPUT_PATH = (
     PROJECT_ROOT
     / "outputs"
     / "curated"
-    / "synth_ethics_curated.jsonl"
+    / "kaireth_day13_curated.jsonl"
 )
 
 MANIFEST_PATH = (
     PROJECT_ROOT
     / "outputs"
     / "curated"
-    / "curation_manifest.json"
+    / "kaireth_day13_curation_manifest.json"
 )
 
 
@@ -61,6 +67,7 @@ def main() -> None:
         candidates_path=CANDIDATES_PATH,
         additional_candidates_paths=[
             DAY7_CANDIDATES_PATH,
+            DAY13_CANDIDATES_PATH,
         ],
         scenario_candidates_path=DAY7_CANDIDATES_PATH,
         scenario_history_path=SCENARIO_HISTORY_PATH,
