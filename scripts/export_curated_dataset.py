@@ -5,6 +5,7 @@ from kaireth.data.curation import export_curated_dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+
 CANDIDATES_PATH = (
     PROJECT_ROOT
     / "outputs"
@@ -24,6 +25,13 @@ DAY13_CANDIDATES_PATH = (
     / "outputs"
     / "review"
     / "kaireth_day13_candidates.jsonl"
+)
+
+DAY13_AI_CANDIDATES_PATH = (
+    PROJECT_ROOT
+    / "outputs"
+    / "review"
+    / "kaireth_day13_ai_candidates.jsonl"
 )
 
 SCENARIO_HISTORY_PATH = (
@@ -47,27 +55,36 @@ REVISIONS_PATH = (
     / "candidate_revisions.jsonl"
 )
 
+# New cumulative export: includes Scenario 1 and Scenario 2.
 OUTPUT_PATH = (
     PROJECT_ROOT
     / "outputs"
     / "curated"
-    / "kaireth_day13_curated.jsonl"
+    / "kaireth_day13_scenario2_curated.jsonl"
 )
 
 MANIFEST_PATH = (
     PROJECT_ROOT
     / "outputs"
     / "curated"
-    / "kaireth_day13_curation_manifest.json"
+    / "kaireth_day13_scenario2_curation_manifest.json"
 )
 
 
 def main() -> None:
+    # Never overwrite an existing export.
+    for path in (OUTPUT_PATH, MANIFEST_PATH):
+        if path.exists():
+            raise FileExistsError(
+                f"Output already exists; refusing to overwrite: {path}"
+            )
+
     manifest = export_curated_dataset(
         candidates_path=CANDIDATES_PATH,
         additional_candidates_paths=[
             DAY7_CANDIDATES_PATH,
             DAY13_CANDIDATES_PATH,
+            DAY13_AI_CANDIDATES_PATH,
         ],
         scenario_candidates_path=DAY7_CANDIDATES_PATH,
         scenario_history_path=SCENARIO_HISTORY_PATH,
@@ -79,10 +96,10 @@ def main() -> None:
 
     summary = manifest["summary"]
 
-    print("\nKAIRETH — CURATED DATASET EXPORT")
-    print("=" * 42)
+    print("\nKAIRETH — SCENARIO 2 CURATED DATASET EXPORT")
+    print("=" * 48)
 
-    print(f"Original candidates: {summary['candidate_records']}")
+    print(f"Candidate records:   {summary['candidate_records']}")
     print(f"Confirmed reviews:   {summary['confirmed_reviews']}")
     print(f"Revision records:    {summary['revision_records']}")
     print(f"Included records:    {summary['included_records']}")
