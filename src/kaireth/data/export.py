@@ -12,7 +12,10 @@ from typing import TextIO
 from kaireth.data.schemas import TrainingExample
 from kaireth.data.splitting import DatasetPartitions
 from kaireth.data.validation import validate_training_example
-
+from kaireth.data.scenario_catalog import (
+    load_scenario_catalog,
+    validate_original_scenario_training_split,
+)
 
 @dataclass(frozen=True)
 class ExportSummary:
@@ -128,20 +131,24 @@ def _check_export_eligibility(
     )
 
 
+
 def export_jsonl(
     examples: Sequence[TrainingExample],
     output_path: str | Path,
     *,
     allow_pending_review: bool = False,
+    scenario_catalog_path: str | Path | None = None,
 ) -> int:
     """
     Export examples as one JSON object per line.
 
+    Kaireth original-scenario records require a registered
+    scenario catalogue and must belong to training scenarios.
+
     By default, every record must be training-eligible.
 
-    allow_pending_review=True permits structurally valid, genuinely
-    pending examples to be exported for human review. It does not
-    permit rejected, test-split, or invalid examples.
+    allow_pending_review=True permits structurally valid,
+    genuinely pending examples to be exported for human review.
     """
 
     if not examples:
@@ -165,6 +172,29 @@ def export_jsonl(
         _check_export_eligibility(
             example,
             allow_pending_review=allow_pending_review,
+        )
+
+    # Enforce registered scenario splits for original Kaireth records.
+    contains_original_scenarios = any(
+        example.metadata.source == "kaireth"
+        and example.metadata.source_subset == "original_scenarios"
+        for example in examples
+    )
+
+    if contains_original_scenarios:
+        if scenario_catalog_path is None:
+            raise ValueError(
+                "A scenario catalogue path is required when "
+                "exporting Kaireth original-scenario records."
+            )
+
+        catalog_entries = load_scenario_catalog(
+            scenario_catalog_path
+        )
+
+        validate_original_scenario_training_split(
+            examples,
+            catalog_entries,
         )
 
     def write_records(handle: TextIO) -> None:
@@ -193,6 +223,7 @@ def export_partitions(
     seed: int,
     validation_fraction: float,
     source_dataset: str,
+    scenario_catalog_path: str | Path | None = None,
 ) -> ExportSummary:
     """
     Export approved training and validation partitions.
@@ -239,6 +270,35 @@ def export_partitions(
             "Validation scenario IDs do not match the partition contents."
         )
 
+    # Validate original Kaireth scenarios across BOTH partitions
+    # before writing either output file.
+    all_examples = (
+        *partitions.train,
+        *partitions.validation,
+    )
+
+    contains_original_scenarios = any(
+        example.metadata.source == "kaireth"
+        and example.metadata.source_subset == "original_scenarios"
+        for example in all_examples
+    )
+
+    if contains_original_scenarios:
+        if scenario_catalog_path is None:
+            raise ValueError(
+                "A scenario catalogue path is required when "
+                "exporting Kaireth original-scenario records."
+            )
+
+        catalog_entries = load_scenario_catalog(
+            scenario_catalog_path
+        )
+
+        validate_original_scenario_training_split(
+            all_examples,
+            catalog_entries,
+        )
+
     for example in (*partitions.train, *partitions.validation):
         _check_export_eligibility(
             example,
@@ -254,11 +314,13 @@ def export_partitions(
     train_count = export_jsonl(
         partitions.train,
         train_path,
+        scenario_catalog_path=scenario_catalog_path,
     )
 
     validation_count = export_jsonl(
         partitions.validation,
         validation_path,
+        scenario_catalog_path=scenario_catalog_path
     )
 
     manifest = {

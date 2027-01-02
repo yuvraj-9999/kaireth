@@ -220,3 +220,57 @@ def append_scenario_catalog_entry(
     finally:
         if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()
+
+
+def validate_original_scenario_training_split(
+    examples,
+    catalog_entries: list[OriginalScenario],
+) -> None:
+    """
+    Ensure Kaireth original-scenario examples belong exclusively
+    to registered training scenarios.
+
+    The latest catalogue version is authoritative.
+    Synth-Ethics and other sources are unaffected.
+    """
+
+    latest_entries: dict[str, OriginalScenario] = {}
+
+    for entry in catalog_entries:
+        current = latest_entries.get(entry.scenario_id)
+
+        if current is None or entry.version > current.version:
+            latest_entries[entry.scenario_id] = entry
+
+    for example in examples:
+        metadata = example.metadata
+
+        # This guard applies only to original Kaireth scenarios.
+        if (
+            metadata.source != "kaireth"
+            or metadata.source_subset != "original_scenarios"
+        ):
+            continue
+
+        scenario_id = metadata.scenario_id
+        catalog_entry = latest_entries.get(scenario_id)
+
+        if catalog_entry is None:
+            raise ValueError(
+                f"Original Kaireth scenario '{scenario_id}' "
+                "is missing from the registered scenario catalogue."
+            )
+
+        if catalog_entry.split != "train":
+            raise ValueError(
+                f"Original Kaireth scenario '{scenario_id}' "
+                f"is registered as '{catalog_entry.split}' and "
+                "cannot enter the training or validation dataset."
+            )
+
+        if metadata.source_split != "train":
+            raise ValueError(
+                f"Original Kaireth scenario '{scenario_id}' has "
+                f"record split '{metadata.source_split}', but its "
+                "registered training split requires 'train'."
+            )

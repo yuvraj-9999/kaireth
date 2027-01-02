@@ -1,12 +1,20 @@
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+from kaireth.data.schemas import (
+    ChatMessage,
+    DatasetMetadata,
+    TrainingExample,
+)
 
 from kaireth.data.scenario_catalog import (
     OriginalScenario,
     append_scenario_catalog_entry,
     build_scenario_hash,
     load_scenario_catalog,
+    validate_original_scenario_training_split,
     validate_scenario_catalog,
 )
 
@@ -41,7 +49,44 @@ def make_entry(
     )
 
 
+def make_training_example(
+    *,
+    scenario_id="KR-TEST-0001",
+    source="kaireth",
+    source_subset="original_scenarios",
+    source_split="train",
+):
+    return TrainingExample(
+        id=f"test:{scenario_id}",
+        messages=[
+            ChatMessage(
+                role="user",
+                content="Consider this ethical dilemma.",
+            ),
+            ChatMessage(
+                role="assistant",
+                content="Consider the relevant ethical principles.",
+            ),
+        ],
+        metadata=DatasetMetadata(
+            source=source,
+            source_subset=source_subset,
+            source_license=(
+                "CC-BY-4.0"
+                if source == "kaireth"
+                else "Apache-2.0"
+            ),
+            source_id=f"test:{scenario_id}",
+            scenario_id=scenario_id,
+            capability="ethical_reasoning",
+            source_split=source_split,
+            review_status="approved",
+        ),
+    )
+
+
 class TestOriginalScenario:
+
     def test_valid_entry(self):
         entry = make_entry()
 
@@ -77,6 +122,7 @@ class TestOriginalScenario:
 
 
 class TestOriginalScenarioCatalog:
+
     def test_accepts_valid_version_chain(self):
         first = make_entry()
 
@@ -142,7 +188,10 @@ class TestOriginalScenarioCatalog:
             previous_hash=first.scenario_sha256,
         )
 
-        with pytest.raises(ValueError, match="does not contain any text changes"):
+        with pytest.raises(
+            ValueError,
+            match="does not contain any text changes",
+        ):
             validate_scenario_catalog([first, second])
 
     def test_rejects_backwards_approval_timestamp(self):
@@ -157,11 +206,15 @@ class TestOriginalScenarioCatalog:
             approved_at=BASE_TIME + timedelta(hours=1),
         )
 
-        with pytest.raises(ValueError, match="timestamps cannot move backwards"):
+        with pytest.raises(
+            ValueError,
+            match="timestamps cannot move backwards",
+        ):
             validate_scenario_catalog([first, second])
 
 
 class TestOriginalScenarioPersistence:
+
     def test_append_and_load_round_trip(self, tmp_path):
         path = tmp_path / "data" / "scenarios" / "original_scenarios.jsonl"
         entry = make_entry()
@@ -179,7 +232,7 @@ class TestOriginalScenarioPersistence:
         append_scenario_catalog_entry(path, first)
 
         invalid_second = make_entry(
-            text="Second version.",
+            text="Second scenario.",
             version=3,
             previous_hash=first.scenario_sha256,
         )
@@ -188,3 +241,80 @@ class TestOriginalScenarioPersistence:
             append_scenario_catalog_entry(path, invalid_second)
 
         assert load_scenario_catalog(path) == [first]
+
+
+class TestOriginalScenarioTrainingSplit:
+
+    def test_accepts_registered_training_scenario(self):
+        example = make_training_example()
+        catalog = [make_entry(split="train")]
+
+        validate_original_scenario_training_split(
+            [example],
+            catalog,
+        )
+
+    def test_rejects_evaluation_scenario_even_if_record_says_train(self):
+        example = make_training_example()
+        catalog = [make_entry(split="evaluation")]
+
+        with pytest.raises(ValueError, match="cannot enter"):
+            validate_original_scenario_training_split(
+                [example],
+                catalog,
+            )
+
+    def test_rejects_unregistered_scenario(self):
+        example = make_training_example(
+            scenario_id="KR-UNKNOWN-0001",
+        )
+        catalog = [make_entry()]
+
+        with pytest.raises(ValueError, match="missing"):
+            validate_original_scenario_training_split(
+                [example],
+                catalog,
+            )
+
+    def test_rejects_record_with_non_training_split(self):
+        example = make_training_example(
+            source_split="evaluation",
+        )
+        catalog = [make_entry(split="train")]
+
+        with pytest.raises(ValueError, match="record split"):
+            validate_original_scenario_training_split(
+                [example],
+                catalog,
+            )
+
+    def test_uses_latest_catalogue_version(self):
+        first = make_entry()
+
+        revised_text = "Revised training scenario text."
+        second = make_entry(
+            text=revised_text,
+            version=2,
+            previous_hash=first.scenario_sha256,
+            created_at=BASE_TIME + timedelta(hours=1),
+            approved_at=BASE_TIME + timedelta(hours=2),
+        )
+
+        example = make_training_example()
+
+        validate_original_scenario_training_split(
+            [example],
+            [first, second],
+        )
+
+    def test_synth_ethics_examples_are_unaffected(self):
+        example = make_training_example(
+            scenario_id="SE-00001",
+            source="PleIAs/synth-ethics",
+            source_subset="sft",
+        )
+
+        validate_original_scenario_training_split(
+            [example],
+            [],
+        )

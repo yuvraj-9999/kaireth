@@ -6,6 +6,16 @@ from kaireth.data.synth_ethics import (
     build_scenario_catalog,
 )
 
+from kaireth.data.schemas import (
+    ChatMessage,
+    DatasetMetadata,
+    TrainingExample,
+)
+
+from kaireth.data.scenario_catalog import (
+    validate_original_scenario_training_split,
+)
+
 
 def make_record(
     synth_id: str,
@@ -116,6 +126,8 @@ class TestScenarioCatalog(unittest.TestCase):
 
         self.assertEqual(len(catalog), 1)
         self.assertEqual(catalog[0].framework_codes, ("1A",))
+
+
 
 
 if __name__ == "__main__":
